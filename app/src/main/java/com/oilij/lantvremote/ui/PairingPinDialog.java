@@ -39,6 +39,7 @@ public class PairingPinDialog extends DialogFragment {
     private static final String ARG_TV_NAME = "arg_tv_name";
 
     private DialogPairingPinBinding binding;
+    private AppSettings appSettings;
     @Nullable
     private Listener listener;
     private boolean pinPromptReady = false;
@@ -68,6 +69,7 @@ public class PairingPinDialog extends DialogFragment {
             targetName = args.getString(ARG_TV_NAME, targetIp);
         }
 
+        appSettings = new AppSettings(requireContext());
         binding = DialogPairingPinBinding.inflate(LayoutInflater.from(requireContext()));
         setupViews();
 
@@ -117,12 +119,16 @@ public class PairingPinDialog extends DialogFragment {
         });
 
         binding.btnPinPair.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            if (appSettings == null || appSettings.isHapticsEnabled()) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            }
             submitPin();
         });
 
         binding.btnPinCancel.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            if (appSettings == null || appSettings.isHapticsEnabled()) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            }
             dismiss();
         });
     }

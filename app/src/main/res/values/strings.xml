@@ -97,4 +97,46 @@
     <string name="ime_mode_live_label">Live Synced · %1$s</string>
     <string name="ime_mode_direct">Direct Mode</string>
     <string name="feedback_app_link_not_connected">Connect to a TV first to open %1$s</string>
+
+    <string name="touchpad_hint_v1">Swipe to navigate • Tap OK • Hold OK • 2-finger Back</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_hardware_volume_title">Phone Volume Buttons control TV</string>
+    <string name="settings_hardware_volume_subtitle">Use side volume keys while remote is connected</string>
+    <string name="settings_haptics_title">Haptic Feedback</string>
+    <string name="settings_haptics_subtitle">Subtle vibration on key taps and touchpad gestures</string>
+    <string name="settings_keep_screen_on_title">Keep Screen On</string>
+    <string name="settings_keep_screen_on_subtitle">Prevent phone display from sleeping while open</string>
+    <string name="settings_theme_label">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_manage_shortcuts">Manage App Shortcuts</string>
+    <string name="settings_version_format">LanTvRemote v%1$s</string>
+
+    <string name="shortcut_add_cd">Add or edit app shortcuts</string>
+    <string name="shortcut_add_chip">Add</string>
+    <string name="shortcut_editor_title_add">Add App Shortcut</string>
+    <string name="shortcut_editor_title_edit">Edit App Shortcut</string>
+    <string name="shortcut_editor_label_hint">Shortcut Name (e.g. YouTube)</string>
+    <string name="shortcut_editor_uri_hint">URI or Android TV Package Name</string>
+    <string name="shortcut_editor_uri_helper">Full URI (https://…, vlc://) or package (com.oilij.jsplayer)</string>
+    <string name="shortcut_editor_error_label">Enter a shortcut name</string>
+    <string name="shortcut_editor_error_uri">Enter a URI or package name</string>
+    <string name="shortcut_editor_save">Save</string>
+    <string name="shortcut_editor_delete">Delete</string>
+    <string name="shortcut_editor_cancel">Cancel</string>
+    <string name="shortcut_editor_reset">Reset Defaults</string>
+
+    <string name="manage_shortcuts_title">App Shortcuts</string>
+    <string name="manage_shortcuts_subtitle">Tap a shortcut to edit, or add a new TV app link</string>
+    <string name="manage_shortcuts_empty">No shortcuts saved. Add one or reset defaults.</string>
+    <string name="manage_shortcuts_add">Add Shortcut</string>
+    <string name="manage_shortcuts_reset">Reset Defaults</string>
+    <string name="manage_shortcuts_done">Done</string>
+    <string name="feedback_shortcuts_reset">Restored default app shortcuts</string>
+    <string name="feedback_shortcut_deleted">Removed %1$s</string>
+
+    <string name="qs_tile_label">TV Remote</string>
+    <string name="qs_tile_subtitle_none">No TV paired</string>
 </resources>

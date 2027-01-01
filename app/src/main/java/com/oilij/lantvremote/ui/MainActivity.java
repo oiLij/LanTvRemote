@@ -5,10 +5,13 @@ import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
-import android.view.GestureDetector;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.HapticFeedbackConstants;
-import android.view.MotionEvent;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.View;
+import android.view.WindowManager;
 
 import androidx.annotation.ColorRes;
 import androidx.annotation.NonNull;
@@ -22,12 +25,14 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 
+import com.google.android.material.chip.Chip;
 import com.google.android.material.snackbar.Snackbar;
 import com.oilij.lantvremote.R;
 import com.oilij.lantvremote.crypto.Pkcs12IdentityStore;
 import com.oilij.lantvremote.databinding.ActivityMainBinding;
 import com.oilij.lantvremote.discovery.TvDevice;
 import com.oilij.lantvremote.discovery.TvStore;
+import com.oilij.lantvremote.proto.RemoteDirection;
 import com.oilij.lantvremote.proto.RemoteKeyCode;
 import com.oilij.lantvremote.protocol.PairingClient;
 import com.oilij.lantvremote.protocol.ProtoContract;
@@ -39,6 +44,7 @@ import com.oilij.lantvremote.session.RemoteSessionManager;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,17 +55,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class MainActivity extends AppCompatActivity implements
         RemoteSessionListener,
         DevicePickerBottomSheet.Listener,
-        PairingPinDialog.Listener {
+        PairingPinDialog.Listener,
+        SettingsBottomSheet.Listener,
+        AppShortcutEditorDialog.Listener,
+        ManageShortcutsDialog.Listener {
 
-    private static final float SWIPE_THRESHOLD_PX = 64f;
-    private static final float SWIPE_VELOCITY_THRESHOLD = 100f;
-
-    private static final String DEFAULT_APP_LINK_JSPLAYER = "jsplayer://";
-    private static final String DEFAULT_APP_LINK_SMARTTUBE = "https://youtu.be/";
-    private static final String DEFAULT_APP_LINK_VLC = "vlc://";
-    private static final String DEFAULT_APP_LINK_YOUTUBE = "https://www.youtube.com";
+    private static final long HARDWARE_VOLUME_HOLD_MS = 250L;
 
     private ActivityMainBinding binding;
+    private AppSettings appSettings;
+    private AppShortcutStore shortcutStore;
     private Pkcs12IdentityStore identityStore;
     private TvStore tvStore;
     private PairingClient pairingClient;
@@ -68,6 +73,23 @@ public class MainActivity extends AppCompatActivity implements
     private final ExecutorService backgroundExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger manualProbeGeneration = new AtomicInteger(0);
     private final List<RemoteKeyTouchListener> holdTouchListeners = new ArrayList<>();
+    private final Handler hwVolHandler = new Handler(Looper.getMainLooper());
+
+    @Nullable
+    private TouchpadTouchListener touchpadTouchListener;
+    @Nullable
+    private RemoteKeyCode activeHwVolKey = null;
+    private boolean hwVolHolding = false;
+
+    private final Runnable hwVolHoldRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (activeHwVolKey != null && !hwVolHolding && sessionManager != null) {
+                hwVolHolding = true;
+                sessionManager.sendKey(activeHwVolKey, RemoteDirection.START_LONG);
+            }
+        }
+    };
 
     private ConnectionState connectionState = ConnectionState.DISCONNECTED;
     @Nullable
@@ -82,6 +104,7 @@ public class MainActivity extends AppCompatActivity implements
     private int volumeMax = 0;
     private boolean volumeMuted = false;
     private boolean needsPairingSnackbarShown = false;
+    private String currentForegroundPackage = "";
 
     public RemoteSessionManager getSessionManager() {
         return sessionManager;
@@ -89,12 +112,17 @@ public class MainActivity extends AppCompatActivity implements
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        appSettings = new AppSettings(this);
+        appSettings.applySavedThemeMode();
         super.onCreate(savedInstanceState);
+
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        applyKeepScreenOnFlag();
 
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
 
+        shortcutStore = new AppShortcutStore(this);
         identityStore = new Pkcs12IdentityStore(this);
         tvStore = new TvStore(this);
         pairingClient = new PairingClient(identityStore, tvStore);
@@ -138,6 +166,12 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     @Override
+    protected void onPause() {
+        releaseAnyHeldKeys();
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         releaseAnyHeldKeys();
         if (sessionManager != null) {
@@ -169,6 +203,79 @@ public class MainActivity extends AppCompatActivity implements
         super.onDestroy();
     }
 
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            RemoteKeyCode targetRemoteKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                    ? RemoteKeyCode.KEYCODE_VOLUME_UP
+                    : RemoteKeyCode.KEYCODE_VOLUME_DOWN;
+
+            int action = event.getAction();
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (!shouldInterceptHardwareVolume()) {
+                    return super.dispatchKeyEvent(event);
+                }
+                if (event.getRepeatCount() == 0) {
+                    if (activeHwVolKey != null && activeHwVolKey != targetRemoteKey) {
+                        releaseHardwareVolumeKey();
+                    }
+                    activeHwVolKey = targetRemoteKey;
+                    hwVolHolding = false;
+                    if (binding != null) {
+                        performHaptic(binding.rootContainer);
+                    }
+                    hwVolHandler.removeCallbacks(hwVolHoldRunnable);
+                    hwVolHandler.postDelayed(hwVolHoldRunnable, HARDWARE_VOLUME_HOLD_MS);
+                    return true;
+                } else {
+                    if (activeHwVolKey == targetRemoteKey && !hwVolHolding && sessionManager != null) {
+                        hwVolHandler.removeCallbacks(hwVolHoldRunnable);
+                        hwVolHolding = true;
+                        sessionManager.sendKey(targetRemoteKey, RemoteDirection.START_LONG);
+                    }
+                    return true;
+                }
+            } else if (action == KeyEvent.ACTION_UP) {
+                if (activeHwVolKey == targetRemoteKey) {
+                    hwVolHandler.removeCallbacks(hwVolHoldRunnable);
+                    boolean wasHolding = hwVolHolding;
+                    activeHwVolKey = null;
+                    hwVolHolding = false;
+                    if (sessionManager != null) {
+                        if (event.isCanceled()) {
+                            if (wasHolding) {
+                                sessionManager.sendKey(targetRemoteKey, RemoteDirection.END_LONG);
+                            }
+                        } else if (wasHolding) {
+                            sessionManager.sendKey(targetRemoteKey, RemoteDirection.END_LONG);
+                        } else {
+                            sessionManager.sendKeyShort(targetRemoteKey);
+                        }
+                    }
+                    return true;
+                }
+                if (shouldInterceptHardwareVolume()) {
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private boolean shouldInterceptHardwareVolume() {
+        return appSettings != null
+                && appSettings.isHardwareVolumeEnabled()
+                && !isUrlKeyboardOpen()
+                && sessionManager != null
+                && sessionManager.isConnectedOrReconnecting();
+    }
+
+    private boolean isUrlKeyboardOpen() {
+        Fragment fragment = getSupportFragmentManager().findFragmentByTag(UrlKeyboardBottomSheet.TAG);
+        return fragment != null && fragment.isAdded() && !fragment.isRemoving();
+    }
+
     private void reattachFragmentListeners() {
         Fragment keyboard = getSupportFragmentManager().findFragmentByTag(UrlKeyboardBottomSheet.TAG);
         if (keyboard instanceof UrlKeyboardBottomSheet) {
@@ -181,6 +288,26 @@ public class MainActivity extends AppCompatActivity implements
         Fragment pinDialog = getSupportFragmentManager().findFragmentByTag(PairingPinDialog.TAG);
         if (pinDialog instanceof PairingPinDialog) {
             ((PairingPinDialog) pinDialog).setListener(this);
+        }
+        Fragment settings = getSupportFragmentManager().findFragmentByTag(SettingsBottomSheet.TAG);
+        if (settings instanceof SettingsBottomSheet) {
+            ((SettingsBottomSheet) settings).setListener(this);
+        }
+        Fragment shortcutEditor = getSupportFragmentManager().findFragmentByTag(AppShortcutEditorDialog.TAG);
+        if (shortcutEditor instanceof AppShortcutEditorDialog) {
+            ((AppShortcutEditorDialog) shortcutEditor).setListener(this);
+        }
+        Fragment manageShortcuts = getSupportFragmentManager().findFragmentByTag(ManageShortcutsDialog.TAG);
+        if (manageShortcuts instanceof ManageShortcutsDialog) {
+            ((ManageShortcutsDialog) manageShortcuts).setListener(this);
+        }
+    }
+
+    private void applyKeepScreenOnFlag() {
+        if (appSettings != null && appSettings.isKeepScreenOn()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
     }
 
@@ -318,7 +445,21 @@ public class MainActivity extends AppCompatActivity implements
         });
 
         binding.btnPower.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_POWER));
-        binding.btnSettings.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_SETTINGS));
+        binding.btnSettings.setOnClickListener(v -> {
+            performHaptic(v);
+            openSettingsSheet();
+        });
+    }
+
+    private void openSettingsSheet() {
+        Fragment existing = getSupportFragmentManager().findFragmentByTag(SettingsBottomSheet.TAG);
+        if (existing instanceof SettingsBottomSheet) {
+            ((SettingsBottomSheet) existing).setListener(this);
+            return;
+        }
+        SettingsBottomSheet sheet = new SettingsBottomSheet();
+        sheet.setListener(this);
+        sheet.show(getSupportFragmentManager(), SettingsBottomSheet.TAG);
     }
 
     private void openDevicePicker() {
@@ -426,6 +567,8 @@ public class MainActivity extends AppCompatActivity implements
             needsPairingSnackbarShown = false;
         } else if (state == ConnectionState.DISCONNECTED) {
             hasVolumeInfo = false;
+            currentForegroundPackage = "";
+            renderShortcutChips();
         }
         renderConnectionState();
 
@@ -469,7 +612,14 @@ public class MainActivity extends AppCompatActivity implements
 
     @Override
     public void onForegroundAppChanged(String appPackage, String appLabel) {
-        // Available for Branch 4 app shortcut highlighting if desired
+        if (binding == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        String normalized = appPackage != null ? appPackage.trim() : "";
+        if (!normalized.equals(currentForegroundPackage)) {
+            currentForegroundPackage = normalized;
+            renderShortcutChips();
+        }
     }
 
     @Override
@@ -584,6 +734,33 @@ public class MainActivity extends AppCompatActivity implements
         }
     }
 
+    @Override
+    public void onKeepScreenOnChanged(boolean keepScreenOn) {
+        applyKeepScreenOnFlag();
+    }
+
+    @Override
+    public void onManageShortcutsRequested() {
+        openManageShortcutsDialog();
+    }
+
+    @Override
+    public void onShortcutsChanged(@Nullable String feedbackMessage) {
+        renderShortcutChips();
+        Fragment manageFrag = getSupportFragmentManager().findFragmentByTag(ManageShortcutsDialog.TAG);
+        if (manageFrag instanceof ManageShortcutsDialog) {
+            ((ManageShortcutsDialog) manageFrag).refreshList();
+        }
+        if (feedbackMessage != null && !feedbackMessage.isEmpty()) {
+            showFeedback(feedbackMessage);
+        }
+    }
+
+    @Override
+    public void onEditShortcutRequested(@Nullable AppShortcut shortcut) {
+        openShortcutEditor(shortcut);
+    }
+
     @Nullable
     private TvDevice findSavedByFingerprint(@Nullable String fingerprint) {
         if (fingerprint == null || fingerprint.isEmpty()) {
@@ -598,14 +775,91 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void bindShortcuts() {
-        binding.chipJsPlayer.setOnClickListener(v ->
-                launchShortcut(v, getString(R.string.shortcut_jsplayer), DEFAULT_APP_LINK_JSPLAYER));
-        binding.chipSmartTube.setOnClickListener(v ->
-                launchShortcut(v, getString(R.string.shortcut_smarttube), DEFAULT_APP_LINK_SMARTTUBE));
-        binding.chipVlc.setOnClickListener(v ->
-                launchShortcut(v, getString(R.string.shortcut_vlc), DEFAULT_APP_LINK_VLC));
-        binding.chipYouTube.setOnClickListener(v ->
-                launchShortcut(v, getString(R.string.shortcut_youtube), DEFAULT_APP_LINK_YOUTUBE));
+        renderShortcutChips();
+    }
+
+    private void renderShortcutChips() {
+        if (binding == null) {
+            return;
+        }
+        LayoutInflater inflater = LayoutInflater.from(this);
+        binding.chipGroupShortcuts.removeAllViews();
+
+        List<AppShortcut> shortcuts = shortcutStore.getShortcuts();
+        String lowerPkg = currentForegroundPackage.toLowerCase(Locale.ROOT);
+
+        for (AppShortcut shortcut : shortcuts) {
+            Chip chip = (Chip) inflater.inflate(
+                    R.layout.item_shortcut_chip,
+                    binding.chipGroupShortcuts,
+                    false
+            );
+            chip.setId(View.generateViewId());
+            chip.setText(shortcut.getLabel());
+
+            boolean isForegroundMatch = !lowerPkg.isEmpty()
+                    && shortcut.getUri().toLowerCase(Locale.ROOT).contains(lowerPkg);
+            chip.setChipStrokeColor(ColorStateList.valueOf(ContextCompat.getColor(
+                    this,
+                    isForegroundMatch ? R.color.brand_primary : R.color.surface_outline
+            )));
+            chip.setChipStrokeWidth(dpToPx(isForegroundMatch ? 2 : 1));
+
+            chip.setOnClickListener(v ->
+                    launchShortcut(v, shortcut.getLabel(), shortcut.getUri()));
+            chip.setOnLongClickListener(v -> {
+                performHaptic(v, HapticFeedbackConstants.LONG_PRESS);
+                openShortcutEditor(shortcut);
+                return true;
+            });
+
+            binding.chipGroupShortcuts.addView(chip);
+        }
+
+        Chip addChip = (Chip) inflater.inflate(
+                R.layout.item_shortcut_chip,
+                binding.chipGroupShortcuts,
+                false
+        );
+        addChip.setId(View.generateViewId());
+        addChip.setText(R.string.shortcut_add_chip);
+        addChip.setContentDescription(getString(R.string.shortcut_add_cd));
+        addChip.setChipIconResource(R.drawable.ic_add);
+        addChip.setChipIconTint(ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_secondary)));
+        addChip.setChipIconSize(dpToPx(16));
+        addChip.setOnClickListener(v -> {
+            performHaptic(v);
+            openShortcutEditor(null);
+        });
+        addChip.setOnLongClickListener(v -> {
+            performHaptic(v, HapticFeedbackConstants.LONG_PRESS);
+            openManageShortcutsDialog();
+            return true;
+        });
+        binding.chipGroupShortcuts.addView(addChip);
+    }
+
+    private void openShortcutEditor(@Nullable AppShortcut shortcut) {
+        Fragment existing = getSupportFragmentManager().findFragmentByTag(AppShortcutEditorDialog.TAG);
+        if (existing instanceof AppShortcutEditorDialog) {
+            ((AppShortcutEditorDialog) existing).dismissAllowingStateLoss();
+        }
+        AppShortcutEditorDialog dialog = shortcut != null
+                ? AppShortcutEditorDialog.newInstanceForEdit(shortcut)
+                : AppShortcutEditorDialog.newInstanceForAdd();
+        dialog.setListener(this);
+        dialog.show(getSupportFragmentManager(), AppShortcutEditorDialog.TAG);
+    }
+
+    private void openManageShortcutsDialog() {
+        Fragment existing = getSupportFragmentManager().findFragmentByTag(ManageShortcutsDialog.TAG);
+        if (existing instanceof ManageShortcutsDialog) {
+            ((ManageShortcutsDialog) existing).setListener(this);
+            return;
+        }
+        ManageShortcutsDialog dialog = new ManageShortcutsDialog();
+        dialog.setListener(this);
+        dialog.show(getSupportFragmentManager(), ManageShortcutsDialog.TAG);
     }
 
     private void launchShortcut(View view, String label, String appLink) {
@@ -619,18 +873,29 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void bindControlModeToggle() {
+        boolean initialTouchpad = appSettings.isTouchpadMode();
+        binding.toggleControlMode.check(
+                initialTouchpad ? R.id.btnModeTouchpad : R.id.btnModeDpad
+        );
+        applyControlSurfaceVisibility(initialTouchpad);
+
         binding.toggleControlMode.addOnButtonCheckedListener((group, checkedId, isChecked) -> {
             if (!isChecked) {
                 return;
             }
-            performHaptic(group);
             boolean touchpadMode = checkedId == R.id.btnModeTouchpad;
-            binding.dpadContainer.setVisibility(touchpadMode ? View.GONE : View.VISIBLE);
-            binding.touchpadSurface.setVisibility(touchpadMode ? View.VISIBLE : View.GONE);
-            if (touchpadMode) {
-                releaseAnyHeldKeys();
+            if (appSettings.isTouchpadMode() != touchpadMode) {
+                appSettings.setTouchpadMode(touchpadMode);
+                performHaptic(group);
             }
+            applyControlSurfaceVisibility(touchpadMode);
+            releaseAnyHeldKeys();
         });
+    }
+
+    private void applyControlSurfaceVisibility(boolean touchpadMode) {
+        binding.dpadContainer.setVisibility(touchpadMode ? View.GONE : View.VISIBLE);
+        binding.touchpadSurface.setVisibility(touchpadMode ? View.VISIBLE : View.GONE);
     }
 
     private void bindDpadAndTouchpad() {
@@ -641,59 +906,41 @@ public class MainActivity extends AppCompatActivity implements
 
         binding.btnDpadOk.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_DPAD_CENTER));
 
-        GestureDetector gestureDetector = new GestureDetector(
-                this,
-                new GestureDetector.SimpleOnGestureListener() {
-                    @Override
-                    public boolean onDown(@NonNull MotionEvent e) {
-                        return true;
-                    }
-
-                    @Override
-                    public boolean onSingleTapUp(@NonNull MotionEvent e) {
-                        sendShortKey(binding.touchpadSurface, RemoteKeyCode.KEYCODE_DPAD_CENTER);
-                        return true;
-                    }
-
-                    @Override
-                    public boolean onFling(
-                            MotionEvent e1,
-                            @NonNull MotionEvent e2,
-                            float velocityX,
-                            float velocityY
-                    ) {
-                        if (e1 == null) {
-                            return false;
-                        }
-                        float diffX = e2.getX() - e1.getX();
-                        float diffY = e2.getY() - e1.getY();
-                        if (Math.abs(diffX) > Math.abs(diffY)) {
-                            if (Math.abs(diffX) > SWIPE_THRESHOLD_PX
-                                    && Math.abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
-                                sendShortKey(
-                                        binding.touchpadSurface,
-                                        diffX > 0
-                                                ? RemoteKeyCode.KEYCODE_DPAD_RIGHT
-                                                : RemoteKeyCode.KEYCODE_DPAD_LEFT
-                                );
-                                return true;
-                            }
-                        } else if (Math.abs(diffY) > SWIPE_THRESHOLD_PX
-                                && Math.abs(velocityY) > SWIPE_VELOCITY_THRESHOLD) {
-                            sendShortKey(
-                                    binding.touchpadSurface,
-                                    diffY > 0
-                                            ? RemoteKeyCode.KEYCODE_DPAD_DOWN
-                                            : RemoteKeyCode.KEYCODE_DPAD_UP
-                            );
-                            return true;
-                        }
-                        return false;
-                    }
-                }
+        touchpadTouchListener = TouchpadTouchListener.attach(
+                binding.touchpadSurface,
+                sessionManager,
+                appSettings,
+                this::pulseTouchpadArrow
         );
+    }
 
-        binding.touchpadSurface.setOnTouchListener((v, event) -> gestureDetector.onTouchEvent(event));
+    private void pulseTouchpadArrow(@NonNull RemoteKeyCode directionKey) {
+        if (binding == null) {
+            return;
+        }
+        View target;
+        switch (directionKey) {
+            case KEYCODE_DPAD_UP:
+                target = binding.ivTouchpadArrowUp;
+                break;
+            case KEYCODE_DPAD_DOWN:
+                target = binding.ivTouchpadArrowDown;
+                break;
+            case KEYCODE_DPAD_LEFT:
+                target = binding.ivTouchpadArrowLeft;
+                break;
+            case KEYCODE_DPAD_RIGHT:
+                target = binding.ivTouchpadArrowRight;
+                break;
+            default:
+                return;
+        }
+        target.animate().cancel();
+        target.setAlpha(0.95f);
+        target.animate()
+                .alpha(0.35f)
+                .setDuration(220L)
+                .start();
     }
 
     private void bindNavigationRow() {
@@ -729,12 +976,27 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void registerHoldKey(View view, RemoteKeyCode keyCode) {
-        holdTouchListeners.add(RemoteKeyTouchListener.attach(view, keyCode, sessionManager));
+        holdTouchListeners.add(RemoteKeyTouchListener.attach(view, keyCode, sessionManager, appSettings));
     }
 
     private void releaseAnyHeldKeys() {
         for (RemoteKeyTouchListener listener : holdTouchListeners) {
             listener.releaseHold();
+        }
+        if (touchpadTouchListener != null) {
+            touchpadTouchListener.releaseHold();
+        }
+        releaseHardwareVolumeKey();
+    }
+
+    private void releaseHardwareVolumeKey() {
+        hwVolHandler.removeCallbacks(hwVolHoldRunnable);
+        RemoteKeyCode held = activeHwVolKey;
+        boolean wasHolding = hwVolHolding;
+        activeHwVolKey = null;
+        hwVolHolding = false;
+        if (wasHolding && held != null && sessionManager != null) {
+            sessionManager.sendKey(held, RemoteDirection.END_LONG);
         }
     }
 
@@ -744,7 +1006,13 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void performHaptic(View view) {
-        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        performHaptic(view, HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
+    private void performHaptic(View view, int feedbackConstant) {
+        if (appSettings == null || appSettings.isHapticsEnabled()) {
+            view.performHapticFeedback(feedbackConstant);
+        }
     }
 
     private int dpToPx(int dp) {

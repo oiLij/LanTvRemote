@@ -55,6 +55,7 @@ public class DevicePickerBottomSheet extends BottomSheetDialogFragment
     private DialogDevicePickerBinding binding;
     private TvStore tvStore;
     private TvDiscoveryManager discoveryManager;
+    private AppSettings appSettings;
     @Nullable
     private Listener listener;
 
@@ -82,14 +83,15 @@ public class DevicePickerBottomSheet extends BottomSheetDialogFragment
         super.onViewCreated(view, savedInstanceState);
         tvStore = new TvStore(requireContext());
         discoveryManager = new TvDiscoveryManager(requireContext(), tvStore);
+        appSettings = new AppSettings(requireContext());
 
         binding.btnRescan.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            performHaptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
             startNearbyScan();
         });
 
         binding.btnManualConnect.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            performHaptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
             submitManualIp();
         });
 
@@ -205,7 +207,7 @@ public class DevicePickerBottomSheet extends BottomSheetDialogFragment
                 item.btnDeviceOptions.setVisibility(View.VISIBLE);
 
                 item.cardDeviceItem.setOnClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    performHaptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
                     if (listener != null) {
                         listener.onSavedDeviceSelected(saved);
                     }
@@ -215,7 +217,7 @@ public class DevicePickerBottomSheet extends BottomSheetDialogFragment
                 View.OnClickListener menuTrigger = v -> showSavedDeviceMenu(v, saved);
                 item.btnDeviceOptions.setOnClickListener(menuTrigger);
                 item.cardDeviceItem.setOnLongClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    performHaptic(v, HapticFeedbackConstants.LONG_PRESS);
                     showSavedDeviceMenu(item.btnDeviceOptions, saved);
                     return true;
                 });
@@ -256,7 +258,7 @@ public class DevicePickerBottomSheet extends BottomSheetDialogFragment
                 item.btnDeviceOptions.setVisibility(View.GONE);
 
                 item.cardDeviceItem.setOnClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    performHaptic(v, HapticFeedbackConstants.VIRTUAL_KEY);
                     if (listener != null) {
                         listener.onPairDeviceRequested(nearby.getIp(), nearby.getName());
                     }
@@ -265,6 +267,12 @@ public class DevicePickerBottomSheet extends BottomSheetDialogFragment
 
                 binding.containerNearbyDevices.addView(item.getRoot());
             }
+        }
+    }
+
+    private void performHaptic(View view, int feedbackConstant) {
+        if (appSettings == null || appSettings.isHapticsEnabled()) {
+            view.performHapticFeedback(feedbackConstant);
         }
     }
 

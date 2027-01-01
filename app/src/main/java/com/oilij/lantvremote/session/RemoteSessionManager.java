@@ -31,6 +31,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -149,6 +150,14 @@ public final class RemoteSessionManager {
     public ConnectionState getState() {
         synchronized (stateLock) {
             return currentState;
+        }
+    }
+
+    public boolean isConnectedOrReconnecting() {
+        synchronized (stateLock) {
+            return currentState == ConnectionState.READY
+                    || isConnectingState(currentState)
+                    || pendingReconnectRunnable != null;
         }
     }
 
@@ -298,12 +307,32 @@ public final class RemoteSessionManager {
         sendKey(keyCode, RemoteDirection.SHORT);
     }
 
-    public void launchAppLink(String appLink) {
-        if (appLink == null || appLink.trim().isEmpty()) {
+    public void launchAppLink(String input) {
+        String normalized = normalizeAppLink(input);
+        if (normalized.isEmpty()) {
             return;
         }
-        RemoteMessage msg = ProtoContract.buildAppLinkLaunch(appLink.trim());
+        RemoteMessage msg = ProtoContract.buildAppLinkLaunch(normalized);
         sendOrBufferControlMessage(msg);
+    }
+
+    /**
+     * Normalizes a bare Android package name (no {@code ://} scheme and not an {@code intent:} URI)
+     * to {@code market://launch?id=<pkg>}, while passing full URIs verbatim.
+     */
+    public static String normalizeAppLink(@Nullable String input) {
+        if (input == null) {
+            return "";
+        }
+        String trimmed = input.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (trimmed.contains("://") || lower.startsWith("intent:") || lower.startsWith("market:")) {
+            return trimmed;
+        }
+        return "market://launch?id=" + trimmed;
     }
 
     public void replaceAllText(String newText) {

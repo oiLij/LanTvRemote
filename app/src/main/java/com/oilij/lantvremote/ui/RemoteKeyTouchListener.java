@@ -29,6 +29,7 @@ public final class RemoteKeyTouchListener implements
 
     private final RemoteKeyCode keyCode;
     private final RemoteSessionManager sessionManager;
+    private final AppSettings appSettings;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private boolean isPressed = false;
@@ -47,9 +48,14 @@ public final class RemoteKeyTouchListener implements
         }
     };
 
-    public RemoteKeyTouchListener(RemoteKeyCode keyCode, RemoteSessionManager sessionManager) {
+    public RemoteKeyTouchListener(
+            RemoteKeyCode keyCode,
+            RemoteSessionManager sessionManager,
+            AppSettings appSettings
+    ) {
         this.keyCode = Objects.requireNonNull(keyCode, "keyCode must not be null");
         this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager must not be null");
+        this.appSettings = Objects.requireNonNull(appSettings, "appSettings must not be null");
     }
 
     public static RemoteKeyTouchListener attach(
@@ -58,7 +64,17 @@ public final class RemoteKeyTouchListener implements
             RemoteSessionManager sessionManager
     ) {
         Objects.requireNonNull(view, "view must not be null");
-        RemoteKeyTouchListener listener = new RemoteKeyTouchListener(keyCode, sessionManager);
+        return attach(view, keyCode, sessionManager, new AppSettings(view.getContext()));
+    }
+
+    public static RemoteKeyTouchListener attach(
+            View view,
+            RemoteKeyCode keyCode,
+            RemoteSessionManager sessionManager,
+            AppSettings appSettings
+    ) {
+        Objects.requireNonNull(view, "view must not be null");
+        RemoteKeyTouchListener listener = new RemoteKeyTouchListener(keyCode, sessionManager, appSettings);
         view.setOnTouchListener(listener);
         view.addOnAttachStateChangeListener(listener);
         return listener;
@@ -75,7 +91,9 @@ public final class RemoteKeyTouchListener implements
                     isPressed = true;
                     isHolding = false;
                     v.setPressed(true);
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    if (appSettings.isHapticsEnabled()) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    }
                     mainHandler.removeCallbacks(holdStartRunnable);
                     mainHandler.postDelayed(holdStartRunnable, HOLD_THRESHOLD_MS);
                 }

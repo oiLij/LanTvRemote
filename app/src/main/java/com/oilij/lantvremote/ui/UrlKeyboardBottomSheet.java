@@ -42,6 +42,8 @@ public class UrlKeyboardBottomSheet extends BottomSheetDialogFragment
     private RemoteSessionManager sessionManager;
     @Nullable
     private RemoteKeyTouchListener backspaceTouchListener;
+    @Nullable
+    private AppSettings appSettings;
 
     private ImeStateSnapshot lastSnapshot = ImeStateSnapshot.EMPTY;
     private boolean isProgrammaticUpdate = false;
@@ -64,6 +66,7 @@ public class UrlKeyboardBottomSheet extends BottomSheetDialogFragment
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+        appSettings = new AppSettings(requireContext());
         resolveSessionManagerIfNeeded();
 
         binding.etUrlText.addTextChangedListener(new TextWatcher() {
@@ -87,12 +90,12 @@ public class UrlKeyboardBottomSheet extends BottomSheetDialogFragment
         });
 
         binding.btnPasteReplace.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            performHaptic(v);
             pasteReplaceFromClipboard();
         });
 
         binding.btnClearText.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            performHaptic(v);
             clearAllText();
         });
 
@@ -100,12 +103,13 @@ public class UrlKeyboardBottomSheet extends BottomSheetDialogFragment
             backspaceTouchListener = RemoteKeyTouchListener.attach(
                     binding.btnBackspace,
                     RemoteKeyCode.KEYCODE_DEL,
-                    sessionManager
+                    sessionManager,
+                    appSettings
             );
         }
 
         binding.btnEnterSend.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            performHaptic(v);
             submitOrSendEnter();
         });
 
@@ -121,19 +125,37 @@ public class UrlKeyboardBottomSheet extends BottomSheetDialogFragment
     @Override
     public void onStart() {
         super.onStart();
+        if (getDialog() instanceof com.google.android.material.bottomsheet.BottomSheetDialog) {
+            com.google.android.material.bottomsheet.BottomSheetDialog dialog =
+                    (com.google.android.material.bottomsheet.BottomSheetDialog) getDialog();
+            View sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (sheet != null) {
+                com.google.android.material.bottomsheet.BottomSheetBehavior<View> behavior =
+                        com.google.android.material.bottomsheet.BottomSheetBehavior.from(sheet);
+                behavior.setSkipCollapsed(true);
+                behavior.setState(com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED);
+            }
+        }
         resolveSessionManagerIfNeeded();
         if (sessionManager != null) {
             if (backspaceTouchListener == null && binding != null) {
                 backspaceTouchListener = RemoteKeyTouchListener.attach(
                         binding.btnBackspace,
                         RemoteKeyCode.KEYCODE_DEL,
-                        sessionManager
+                        sessionManager,
+                        appSettings != null ? appSettings : new AppSettings(requireContext())
                 );
             }
             sessionManager.addListener(this);
             applySnapshot(sessionManager.getImeStateSnapshot(), true);
         } else {
             applySnapshot(ImeStateSnapshot.EMPTY, true);
+        }
+    }
+
+    private void performHaptic(View view) {
+        if (appSettings == null || appSettings.isHapticsEnabled()) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
         }
     }
 
