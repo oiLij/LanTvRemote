@@ -9,9 +9,11 @@ def resolvedVersionCode = (envVersionCode != null && !envVersionCode.trim().isEm
         : 1
 
 def keystorePathEnv = System.getenv("KEYSTORE_PATH")
-def releaseKeystoreFile = file((keystorePathEnv != null && !keystorePathEnv.trim().isEmpty())
-        ? keystorePathEnv.trim()
-        : "release.jks")
+def hasKeystorePathEnv = keystorePathEnv != null && !keystorePathEnv.trim().isEmpty()
+def releaseKeystoreFile = project.file(hasKeystorePathEnv ? keystorePathEnv.trim() : "release.jks")
+if (hasKeystorePathEnv && !releaseKeystoreFile.exists()) {
+    throw new GradleException("KEYSTORE_PATH is set to '${keystorePathEnv}' (resolved to '${releaseKeystoreFile.absolutePath}'), but the keystore file does not exist.")
+}
 def hasReleaseKeystore = releaseKeystoreFile.exists()
 
 android {
@@ -21,13 +23,15 @@ android {
     defaultConfig {
         applicationId = "com.oilij.lantvremote"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 35
         versionCode = resolvedVersionCode
         versionName = "1.0.0"
     }
 
     signingConfigs {
         release {
+            enableV1Signing = true
+            enableV2Signing = true
             if (hasReleaseKeystore) {
                 storeFile releaseKeystoreFile
                 storePassword System.getenv("KEYSTORE_PASSWORD")
@@ -68,9 +72,8 @@ android {
                     "META-INF/DEPENDENCIES",
                     "META-INF/LICENSE*",
                     "META-INF/NOTICE*",
-                    "META-INF/*.SF",
-                    "META-INF/*.DSA",
-                    "META-INF/*.RSA"
+                    "META-INF/BCKEY.*",
+                    "META-INF/BC*"
             ]
         }
     }
