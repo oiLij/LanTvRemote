@@ -1,0 +1,101 @@
+plugins {
+    id 'com.android.application'
+    id 'com.google.protobuf'
+}
+
+def envVersionCode = System.getenv("VERSION_CODE")
+def resolvedVersionCode = (envVersionCode != null && !envVersionCode.trim().isEmpty())
+        ? envVersionCode.trim().toInteger()
+        : 1
+
+def keystorePathEnv = System.getenv("KEYSTORE_PATH")
+def releaseKeystoreFile = file((keystorePathEnv != null && !keystorePathEnv.trim().isEmpty())
+        ? keystorePathEnv.trim()
+        : "release.jks")
+def hasReleaseKeystore = releaseKeystoreFile.exists()
+
+android {
+    namespace = "com.oilij.lantvremote"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.oilij.lantvremote"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = resolvedVersionCode
+        versionName = "1.0.0-mvp"
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile releaseKeystoreFile
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.release
+            }
+            proguardFiles(
+                    getDefaultProguardFile("proguard-android-optimize.txt"),
+                    "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        viewBinding = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                    "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                    "META-INF/DEPENDENCIES",
+                    "META-INF/LICENSE*",
+                    "META-INF/NOTICE*",
+                    "META-INF/*.SF",
+                    "META-INF/*.DSA",
+                    "META-INF/*.RSA"
+            ]
+        }
+    }
+}
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:4.37.0"
+    }
+    generateProtoTasks {
+        all().configureEach {
+            builtins {
+                java {
+                    option "lite"
+                }
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.8.0'
+    implementation 'com.google.android.material:material:1.14.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.2.2'
+    implementation 'com.google.protobuf:protobuf-javalite:4.37.0'
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.87'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+}

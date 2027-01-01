@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal remote silhouette inside safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,24h24c3.31,0 6,2.69 6,6v48c0,3.31 -2.69,6 -6,6H42c-3.31,0 -6,-2.69 -6,-6V30c0,-3.31 2.69,-6 6,-6z" />
+    <!-- D-pad ring -->
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M54,34a11,11 0 1,0 0,22a11,11 0 1,0 0,-22z" />
+    <!-- Center OK dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,41a4,4 0 1,0 0,8a4,4 0 1,0 0,-8z" />
+    <!-- Bottom buttons -->
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M45,62a3,3 0 1,0 0,6a3,3 0 1,0 0,-6z" />
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M63,62a3,3 0 1,0 0,6a3,3 0 1,0 0,-6z" />
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M45,71h18c1.1,0 2,0.9 2,2v1c0,1.1 -0.9,2 -2,2H45c-1.1,0 -2,-0.9 -2,-2v-1c0,-1.1 0.9,-2 2,-2z" />
+</vector>
