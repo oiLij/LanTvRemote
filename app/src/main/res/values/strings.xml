@@ -48,4 +48,42 @@
     <string name="feedback_picker_preview">TV discovery &amp; pairing will be available in the next step</string>
     <string name="feedback_text_sent">Sent: %1$s</string>
     <string name="feedback_text_empty">Enter or paste text first</string>
+
+    <string name="status_searching">Searching…</string>
+    <string name="status_paired_format">Paired · %1$s</string>
+    <string name="status_pairing_required">Pairing Required</string>
+
+    <string name="picker_title">Connect to Android TV</string>
+    <string name="picker_section_saved">Saved / Paired TVs</string>
+    <string name="picker_saved_empty">No saved TVs yet. Pair a nearby TV or enter an IP below.</string>
+    <string name="picker_section_nearby">Nearby TVs (Hotspot &amp; LAN)</string>
+    <string name="picker_nearby_scanning">Scanning hotspot and LAN…</string>
+    <string name="picker_nearby_empty">No new nearby TVs found. Make sure TV is on and on the same hotspot or Wi-Fi.</string>
+    <string name="picker_rescan">Rescan</string>
+    <string name="picker_section_manual">Manual IP Entry</string>
+    <string name="picker_manual_ip_hint">TV IP Address (e.g. 192.168.43.100)</string>
+    <string name="picker_manual_connect">Pair / Connect</string>
+    <string name="picker_manual_ip_invalid">Enter a valid IPv4 address</string>
+    <string name="picker_badge_paired">Paired</string>
+    <string name="picker_badge_online">Online</string>
+    <string name="picker_action_verify">Verify &amp; Select</string>
+    <string name="picker_action_repair">Re-pair</string>
+    <string name="picker_action_forget">Forget / Unpair</string>
+    <string name="cd_device_options">Device options</string>
+
+    <string name="pin_dialog_title">Pair with TV</string>
+    <string name="pin_dialog_subtitle">Enter the 6-character code shown on your TV</string>
+    <string name="pin_dialog_connecting">Connecting to %1$s…</string>
+    <string name="pin_dialog_verifying">Verifying pairing code…</string>
+    <string name="pin_dialog_hint">6-char hex code (e.g. A1B2C3)</string>
+    <string name="pin_dialog_pair">Pair</string>
+    <string name="pin_dialog_cancel">Cancel</string>
+    <string name="pin_error_length">Enter all 6 hexadecimal characters (0–9, A–F)</string>
+
+    <string name="feedback_paired_success">Paired with %1$s</string>
+    <string name="feedback_relocated_tv">Found %1$s at %2$s</string>
+    <string name="feedback_tv_unreachable">Cannot reach TV at %1$s on port 6466</string>
+    <string name="feedback_tv_needs_pairing">%1$s needs pairing</string>
+    <string name="feedback_action_pair">Pair</string>
+    <string name="feedback_tv_forgotten">Removed %1$s</string>
 </resources>

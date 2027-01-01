@@ -37,24 +37,30 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
           fi
 
-      - name: Build Debug & Release APKs
+      - name: Build Release APK
         env:
           VERSION_CODE: ${{ github.run_number }}
           KEYSTORE_PATH: release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
-
-      - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: lantvremote-apks
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+        run: gradle assembleRelease --no-daemon
 
       - name: Clean up keystore
         if: always()
         run: rm -f app/release.jks
+
+      - name: Copy Release APK
+        run: |
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk LAN-TV-Remote.apk
+          else
+            cp app/build/outputs/apk/release/app-release-unsigned.apk LAN-TV-Remote.apk
+          fi
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: LAN-TV-Remote.apk
+          archive: false
+          if-no-files-found: error

@@ -17,5 +17,7 @@
 
     <color name="status_disconnected">#9CA3AF</color>
     <color name="status_connected">#16A34A</color>
+    <color name="status_pairing_required">#D97706</color>
+    <color name="status_searching">#1A56DB</color>
     <color name="power_accent">#DC2626</color>
 </resources>
