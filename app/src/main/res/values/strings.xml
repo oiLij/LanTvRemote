@@ -86,4 +86,15 @@
     <string name="feedback_tv_needs_pairing">%1$s needs pairing</string>
     <string name="feedback_action_pair">Pair</string>
     <string name="feedback_tv_forgotten">Removed %1$s</string>
+
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_tap_to_pair">Tap to Pair</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_ready_volume_format">%1$s · Vol %2$d</string>
+    <string name="status_ready_muted_format">%1$s · Muted</string>
+    <string name="action_keyboard_ready">TV Input Ready</string>
+    <string name="ime_mode_live">Live Synced</string>
+    <string name="ime_mode_live_label">Live Synced · %1$s</string>
+    <string name="ime_mode_direct">Direct Mode</string>
+    <string name="feedback_app_link_not_connected">Connect to a TV first to open %1$s</string>
 </resources>

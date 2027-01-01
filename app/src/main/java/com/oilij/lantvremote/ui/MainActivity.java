@@ -1,9 +1,10 @@
 package com.oilij.lantvremote.ui;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -12,7 +13,6 @@ import android.view.View;
 import androidx.annotation.ColorRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -27,46 +27,65 @@ import com.oilij.lantvremote.R;
 import com.oilij.lantvremote.crypto.Pkcs12IdentityStore;
 import com.oilij.lantvremote.databinding.ActivityMainBinding;
 import com.oilij.lantvremote.discovery.TvDevice;
-import com.oilij.lantvremote.discovery.TvDiscoveryManager;
 import com.oilij.lantvremote.discovery.TvStore;
 import com.oilij.lantvremote.proto.RemoteKeyCode;
 import com.oilij.lantvremote.protocol.PairingClient;
 import com.oilij.lantvremote.protocol.ProtoContract;
 import com.oilij.lantvremote.protocol.TlsVerifyProbe;
 import com.oilij.lantvremote.session.ConnectionState;
+import com.oilij.lantvremote.session.ImeStateSnapshot;
+import com.oilij.lantvremote.session.RemoteSessionListener;
+import com.oilij.lantvremote.session.RemoteSessionManager;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Main remote control shell launching directly into the primary TV control deck.
+ * Main remote control shell wired to the live Protocol v2 control & IME session engine.
  */
 public class MainActivity extends AppCompatActivity implements
-        UrlKeyboardBottomSheet.Listener,
+        RemoteSessionListener,
         DevicePickerBottomSheet.Listener,
         PairingPinDialog.Listener {
 
     private static final float SWIPE_THRESHOLD_PX = 64f;
     private static final float SWIPE_VELOCITY_THRESHOLD = 100f;
-    private static final int RELOCATION_PORT_TIMEOUT_MS = 300;
-    private static final int RELOCATION_TLS_TIMEOUT_MS = 900;
+
+    private static final String DEFAULT_APP_LINK_JSPLAYER = "jsplayer://";
+    private static final String DEFAULT_APP_LINK_SMARTTUBE = "https://youtu.be/";
+    private static final String DEFAULT_APP_LINK_VLC = "vlc://";
+    private static final String DEFAULT_APP_LINK_YOUTUBE = "https://www.youtube.com";
 
     private ActivityMainBinding binding;
     private Pkcs12IdentityStore identityStore;
     private TvStore tvStore;
     private PairingClient pairingClient;
+    private RemoteSessionManager sessionManager;
 
     private final ExecutorService backgroundExecutor = Executors.newSingleThreadExecutor();
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final AtomicInteger verifyGeneration = new AtomicInteger(0);
+    private final AtomicInteger manualProbeGeneration = new AtomicInteger(0);
+    private final List<RemoteKeyTouchListener> holdTouchListeners = new ArrayList<>();
 
     private ConnectionState connectionState = ConnectionState.DISCONNECTED;
     @Nullable
     private TvDevice activeTvDevice;
     @Nullable
     private Snackbar activeSnackbar;
+    @Nullable
+    private ObjectAnimator statusDotAnimator;
+
+    private boolean hasVolumeInfo = false;
+    private int volumeLevel = 0;
+    private int volumeMax = 0;
+    private boolean volumeMuted = false;
+    private boolean needsPairingSnackbarShown = false;
+
+    public RemoteSessionManager getSessionManager() {
+        return sessionManager;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,17 +98,20 @@ public class MainActivity extends AppCompatActivity implements
         identityStore = new Pkcs12IdentityStore(this);
         tvStore = new TvStore(this);
         pairingClient = new PairingClient(identityStore, tvStore);
+        sessionManager = new RemoteSessionManager(this, identityStore, tvStore);
+        sessionManager.addListener(this);
 
         backgroundExecutor.execute(() -> {
             try {
                 identityStore.ensureClientIdentity(Pkcs12IdentityStore.DEFAULT_COMMON_NAME);
             } catch (Exception ignored) {
-                // Pairing or probe will surface any keystore failure cleanly if needed
+                // Pairing or session handshake will surface any keystore error if needed
             }
         });
 
         applyEdgeToEdgeInsets();
         renderConnectionState();
+        renderImeKeyboardHighlight(sessionManager.getImeStateSnapshot());
         bindTopBar();
         bindShortcuts();
         bindControlModeToggle();
@@ -105,22 +127,43 @@ public class MainActivity extends AppCompatActivity implements
     protected void onStart() {
         super.onStart();
         TvDevice saved = tvStore.getLastDevice();
-        if (saved != null) {
-            activeTvDevice = saved;
-            connectionState = ConnectionState.DISCOVERING;
-            renderConnectionState();
-            verifySavedTvAsync(saved, true);
-        } else {
-            activeTvDevice = null;
-            connectionState = ConnectionState.DISCONNECTED;
-            renderConnectionState();
+        activeTvDevice = saved;
+        sessionManager.onForegroundResume(saved);
+        connectionState = sessionManager.getState();
+        if (sessionManager.getActiveDevice() != null) {
+            activeTvDevice = sessionManager.getActiveDevice();
+        }
+        renderConnectionState();
+        renderImeKeyboardHighlight(sessionManager.getImeStateSnapshot());
+    }
+
+    @Override
+    protected void onStop() {
+        releaseAnyHeldKeys();
+        if (sessionManager != null) {
+            sessionManager.scheduleBackgroundDisconnect();
+        }
+        super.onStop();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) {
+            releaseAnyHeldKeys();
         }
     }
 
     @Override
     protected void onDestroy() {
+        releaseAnyHeldKeys();
+        stopStatusDotAnimation();
         if (pairingClient != null) {
             pairingClient.cancel();
+        }
+        if (sessionManager != null) {
+            sessionManager.removeListener(this);
+            sessionManager.shutdown();
         }
         backgroundExecutor.shutdownNow();
         super.onDestroy();
@@ -129,7 +172,7 @@ public class MainActivity extends AppCompatActivity implements
     private void reattachFragmentListeners() {
         Fragment keyboard = getSupportFragmentManager().findFragmentByTag(UrlKeyboardBottomSheet.TAG);
         if (keyboard instanceof UrlKeyboardBottomSheet) {
-            ((UrlKeyboardBottomSheet) keyboard).setListener(this);
+            ((UrlKeyboardBottomSheet) keyboard).setSessionManager(sessionManager);
         }
         Fragment picker = getSupportFragmentManager().findFragmentByTag(DevicePickerBottomSheet.TAG);
         if (picker instanceof DevicePickerBottomSheet) {
@@ -153,31 +196,45 @@ public class MainActivity extends AppCompatActivity implements
 
     private void renderConnectionState() {
         @ColorRes int dotColorRes;
+        boolean animateDot = false;
+
         switch (connectionState) {
             case DISCOVERING:
             case CONNECTING_TCP:
             case TLS_HANDSHAKE:
             case CONFIGURING:
-                binding.tvConnectionStatus.setText(R.string.status_searching);
-                dotColorRes = R.color.status_searching;
+                binding.tvConnectionStatus.setText(R.string.status_connecting);
+                dotColorRes = R.color.status_pairing_required;
+                animateDot = true;
                 break;
             case READY:
                 if (activeTvDevice != null) {
-                    binding.tvConnectionStatus.setText(
-                            getString(R.string.status_paired_format, activeTvDevice.getName())
-                    );
+                    String tvName = activeTvDevice.getName();
+                    if (hasVolumeInfo) {
+                        if (volumeMuted) {
+                            binding.tvConnectionStatus.setText(
+                                    getString(R.string.status_ready_muted_format, tvName)
+                            );
+                        } else {
+                            binding.tvConnectionStatus.setText(
+                                    getString(R.string.status_ready_volume_format, tvName, volumeLevel)
+                            );
+                        }
+                    } else {
+                        binding.tvConnectionStatus.setText(tvName);
+                    }
                 } else {
-                    binding.tvConnectionStatus.setText(R.string.status_not_connected);
+                    binding.tvConnectionStatus.setText(R.string.status_disconnected);
                 }
                 dotColorRes = R.color.status_connected;
                 break;
             case NEEDS_PAIRING:
-                binding.tvConnectionStatus.setText(R.string.status_pairing_required);
+                binding.tvConnectionStatus.setText(R.string.status_tap_to_pair);
                 dotColorRes = R.color.status_pairing_required;
                 break;
             case DISCONNECTED:
             default:
-                binding.tvConnectionStatus.setText(R.string.status_not_connected);
+                binding.tvConnectionStatus.setText(R.string.status_disconnected);
                 dotColorRes = R.color.status_disconnected;
                 break;
         }
@@ -188,19 +245,80 @@ public class MainActivity extends AppCompatActivity implements
             DrawableCompat.setTint(wrapped, ContextCompat.getColor(this, dotColorRes));
             binding.viewStatusDot.setBackground(wrapped);
         }
+
+        if (animateDot) {
+            startStatusDotAnimation();
+        } else {
+            stopStatusDotAnimation();
+        }
+    }
+
+    private void startStatusDotAnimation() {
+        if (statusDotAnimator != null && statusDotAnimator.isRunning()) {
+            return;
+        }
+        statusDotAnimator = ObjectAnimator.ofFloat(binding.viewStatusDot, View.ALPHA, 1f, 0.35f);
+        statusDotAnimator.setDuration(650L);
+        statusDotAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        statusDotAnimator.setRepeatMode(ValueAnimator.REVERSE);
+        statusDotAnimator.start();
+    }
+
+    private void stopStatusDotAnimation() {
+        if (statusDotAnimator != null) {
+            statusDotAnimator.cancel();
+            statusDotAnimator = null;
+        }
+        if (binding != null) {
+            binding.viewStatusDot.setAlpha(1f);
+        }
+    }
+
+    private void renderImeKeyboardHighlight(ImeStateSnapshot snapshot) {
+        if (snapshot != null && snapshot.hasLiveField) {
+            binding.btnKeyboard.setText(R.string.action_keyboard_ready);
+            binding.btnKeyboard.setStrokeColor(
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_connected))
+            );
+            binding.btnKeyboard.setStrokeWidth(dpToPx(2));
+        } else {
+            binding.btnKeyboard.setText(R.string.action_keyboard);
+            binding.btnKeyboard.setStrokeWidth(0);
+        }
+    }
+
+    private void pulseKeyboardButton() {
+        binding.btnKeyboard.animate().cancel();
+        binding.btnKeyboard.setScaleX(1f);
+        binding.btnKeyboard.setScaleY(1f);
+        binding.btnKeyboard.animate()
+                .scaleX(1.05f)
+                .scaleY(1.05f)
+                .setDuration(130L)
+                .withEndAction(() -> {
+                    if (binding != null) {
+                        binding.btnKeyboard.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(150L)
+                                .start();
+                    }
+                })
+                .start();
     }
 
     private void bindTopBar() {
         binding.cardConnectionStatus.setOnClickListener(v -> {
             performHaptic(v);
-            openDevicePicker();
+            if (connectionState == ConnectionState.NEEDS_PAIRING && activeTvDevice != null) {
+                startPairingFlow(activeTvDevice.getIp(), activeTvDevice.getName());
+            } else {
+                openDevicePicker();
+            }
         });
 
-        binding.btnPower.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_power), RemoteKeyCode.KEYCODE_POWER));
-
-        binding.btnSettings.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_settings), RemoteKeyCode.KEYCODE_SETTINGS));
+        binding.btnPower.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_POWER));
+        binding.btnSettings.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_SETTINGS));
     }
 
     private void openDevicePicker() {
@@ -212,105 +330,6 @@ public class MainActivity extends AppCompatActivity implements
         DevicePickerBottomSheet picker = new DevicePickerBottomSheet();
         picker.setListener(this);
         picker.show(getSupportFragmentManager(), DevicePickerBottomSheet.TAG);
-    }
-
-    private void verifySavedTvAsync(TvDevice device, boolean allowHotspotRelocation) {
-        final int generation = verifyGeneration.incrementAndGet();
-        backgroundExecutor.execute(() -> {
-            TlsVerifyProbe.ProbeResult result = TlsVerifyProbe.probeSync(
-                    identityStore,
-                    device.getIp(),
-                    device.getPort(),
-                    device.getCertFingerprint(),
-                    1200
-            );
-
-            if (generation != verifyGeneration.get()) {
-                return;
-            }
-
-            if (result.getStatus() == TlsVerifyProbe.Status.REACHABLE_PAIRED) {
-                TvDevice updated = device.withLastConnectedAt(System.currentTimeMillis());
-                tvStore.saveOrUpdateDevice(updated);
-                mainHandler.post(() -> {
-                    if (generation != verifyGeneration.get() || isFinishing() || isDestroyed()) {
-                        return;
-                    }
-                    activeTvDevice = updated;
-                    connectionState = ConnectionState.READY;
-                    renderConnectionState();
-                });
-                return;
-            }
-
-            if (result.getStatus() == TlsVerifyProbe.Status.NEEDS_PAIRING
-                    || result.getStatus() == TlsVerifyProbe.Status.CERT_MISMATCH) {
-                mainHandler.post(() -> {
-                    if (generation != verifyGeneration.get() || isFinishing() || isDestroyed()) {
-                        return;
-                    }
-                    activeTvDevice = device;
-                    connectionState = ConnectionState.NEEDS_PAIRING;
-                    renderConnectionState();
-                    if (!allowHotspotRelocation) {
-                        showPairPromptSnackbar(device.getIp(), device.getName());
-                    }
-                });
-                return;
-            }
-
-            // Last-known IP is unreachable: if enabled, sweep hotspot/LAN /24 for pinned cert
-            if (allowHotspotRelocation && device.isPaired()) {
-                List<String> reachableIps = TvDiscoveryManager.findReachablePort6466Ips(
-                        RELOCATION_PORT_TIMEOUT_MS,
-                        device.getIp()
-                );
-                for (String candidateIp : reachableIps) {
-                    if (generation != verifyGeneration.get()) {
-                        return;
-                    }
-                    TlsVerifyProbe.ProbeResult relocatedResult = TlsVerifyProbe.probeSync(
-                            identityStore,
-                            candidateIp,
-                            device.getPort(),
-                            device.getCertFingerprint(),
-                            RELOCATION_TLS_TIMEOUT_MS
-                    );
-                    if (relocatedResult.getStatus() == TlsVerifyProbe.Status.REACHABLE_PAIRED) {
-                        tvStore.updateDeviceIp(device.getId(), candidateIp);
-                        TvDevice relocated = device
-                                .withIp(candidateIp)
-                                .withLastConnectedAt(System.currentTimeMillis());
-                        mainHandler.post(() -> {
-                            if (generation != verifyGeneration.get() || isFinishing() || isDestroyed()) {
-                                return;
-                            }
-                            activeTvDevice = relocated;
-                            connectionState = ConnectionState.READY;
-                            renderConnectionState();
-                            showFeedback(getString(
-                                    R.string.feedback_relocated_tv,
-                                    relocated.getName(),
-                                    candidateIp
-                            ));
-                        });
-                        return;
-                    }
-                }
-            }
-
-            mainHandler.post(() -> {
-                if (generation != verifyGeneration.get() || isFinishing() || isDestroyed()) {
-                    return;
-                }
-                activeTvDevice = device;
-                connectionState = ConnectionState.DISCONNECTED;
-                renderConnectionState();
-                if (!allowHotspotRelocation) {
-                    showFeedback(getString(R.string.feedback_tv_unreachable, device.getIp()));
-                }
-            });
-        });
     }
 
     private void showPairPromptSnackbar(String ip, String name) {
@@ -327,7 +346,10 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void startPairingFlow(String ip, @Nullable String name) {
-        verifyGeneration.incrementAndGet();
+        manualProbeGeneration.incrementAndGet();
+        needsPairingSnackbarShown = false;
+        sessionManager.disconnect();
+
         connectionState = ConnectionState.TLS_HANDSHAKE;
         renderConnectionState();
 
@@ -364,9 +386,9 @@ public class MainActivity extends AppCompatActivity implements
                     activeDialog.markSucceededAndDismiss();
                 }
                 activeTvDevice = pairedDevice;
-                connectionState = ConnectionState.READY;
-                renderConnectionState();
+                hasVolumeInfo = false;
                 showFeedback(getString(R.string.feedback_paired_success, pairedDevice.getName()));
+                sessionManager.connect(pairedDevice);
             }
 
             @Override
@@ -388,12 +410,103 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     @Override
+    public void onStateChanged(
+            ConnectionState state,
+            @Nullable TvDevice device,
+            @Nullable String detail
+    ) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        connectionState = state;
+        if (device != null) {
+            activeTvDevice = device;
+        }
+        if (state == ConnectionState.READY) {
+            needsPairingSnackbarShown = false;
+        } else if (state == ConnectionState.DISCONNECTED) {
+            hasVolumeInfo = false;
+        }
+        renderConnectionState();
+
+        if (state == ConnectionState.NEEDS_PAIRING
+                && activeTvDevice != null
+                && !needsPairingSnackbarShown) {
+            needsPairingSnackbarShown = true;
+            showPairPromptSnackbar(activeTvDevice.getIp(), activeTvDevice.getName());
+        }
+    }
+
+    @Override
+    public void onPowerStateChanged(boolean poweredOn) {
+        if (binding == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        int tintColor = ContextCompat.getColor(
+                this,
+                poweredOn ? R.color.power_accent : R.color.text_secondary
+        );
+        binding.btnPower.setIconTint(ColorStateList.valueOf(tintColor));
+    }
+
+    @Override
+    public void onVolumeChanged(int level, int max, boolean muted) {
+        if (binding == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        hasVolumeInfo = true;
+        volumeLevel = level;
+        volumeMax = max;
+        volumeMuted = muted;
+
+        int muteTint = ContextCompat.getColor(
+                this,
+                muted ? R.color.power_accent : R.color.text_primary
+        );
+        binding.btnMute.setIconTint(ColorStateList.valueOf(muteTint));
+        renderConnectionState();
+    }
+
+    @Override
+    public void onForegroundAppChanged(String appPackage, String appLabel) {
+        // Available for Branch 4 app shortcut highlighting if desired
+    }
+
+    @Override
+    public void onImeStateChanged(ImeStateSnapshot snapshot) {
+        if (binding == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        renderImeKeyboardHighlight(snapshot);
+    }
+
+    @Override
+    public void onImeShowRequested(ImeStateSnapshot snapshot) {
+        if (binding == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        renderImeKeyboardHighlight(snapshot);
+        pulseKeyboardButton();
+    }
+
+    @Override
+    public void onRemoteError(String message) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (message != null && !message.isEmpty()) {
+            showFeedback(message);
+        }
+    }
+
+    @Override
     public void onSavedDeviceSelected(TvDevice device) {
+        manualProbeGeneration.incrementAndGet();
+        needsPairingSnackbarShown = false;
+        hasVolumeInfo = false;
         tvStore.setLastDeviceId(device.getId());
         activeTvDevice = device;
-        connectionState = ConnectionState.DISCOVERING;
-        renderConnectionState();
-        verifySavedTvAsync(device, false);
+        sessionManager.connect(device);
     }
 
     @Override
@@ -403,12 +516,15 @@ public class MainActivity extends AppCompatActivity implements
 
     @Override
     public void onManualIpEntered(String ip) {
-        final int generation = verifyGeneration.incrementAndGet();
+        final int generation = manualProbeGeneration.incrementAndGet();
+        needsPairingSnackbarShown = false;
+        sessionManager.disconnect();
+
         connectionState = ConnectionState.DISCOVERING;
         renderConnectionState();
 
         TlsVerifyProbe.probeAsync(identityStore, ip, ProtoContract.REMOTE_PORT, null, result -> {
-            if (generation != verifyGeneration.get() || isFinishing() || isDestroyed()) {
+            if (generation != manualProbeGeneration.get() || isFinishing() || isDestroyed()) {
                 return;
             }
             if (result.getStatus() == TlsVerifyProbe.Status.REACHABLE_PAIRED) {
@@ -426,9 +542,8 @@ public class MainActivity extends AppCompatActivity implements
                 );
                 tvStore.saveOrUpdateDevice(paired);
                 activeTvDevice = paired;
-                connectionState = ConnectionState.READY;
-                renderConnectionState();
                 showFeedback(getString(R.string.feedback_paired_success, paired.getName()));
+                sessionManager.connect(paired);
             } else if (result.getStatus() == TlsVerifyProbe.Status.NEEDS_PAIRING) {
                 startPairingFlow(ip, null);
             } else {
@@ -442,7 +557,9 @@ public class MainActivity extends AppCompatActivity implements
     @Override
     public void onDeviceForgotten(TvDevice device) {
         if (activeTvDevice != null && activeTvDevice.getId().equals(device.getId())) {
-            verifyGeneration.incrementAndGet();
+            manualProbeGeneration.incrementAndGet();
+            sessionManager.disconnect();
+            hasVolumeInfo = false;
             activeTvDevice = tvStore.getLastDevice();
             connectionState = ConnectionState.DISCONNECTED;
             renderConnectionState();
@@ -459,14 +576,12 @@ public class MainActivity extends AppCompatActivity implements
     public void onPairingCancelled() {
         pairingClient.cancel();
         TvDevice saved = tvStore.getLastDevice();
-        if (saved != null) {
-            activeTvDevice = saved;
-            connectionState = ConnectionState.DISCONNECTED;
-        } else {
-            activeTvDevice = null;
-            connectionState = ConnectionState.DISCONNECTED;
-        }
+        activeTvDevice = saved;
+        connectionState = ConnectionState.DISCONNECTED;
         renderConnectionState();
+        if (saved != null) {
+            sessionManager.connect(saved);
+        }
     }
 
     @Nullable
@@ -484,13 +599,23 @@ public class MainActivity extends AppCompatActivity implements
 
     private void bindShortcuts() {
         binding.chipJsPlayer.setOnClickListener(v ->
-                handleStubAction(v, getString(R.string.shortcut_jsplayer)));
+                launchShortcut(v, getString(R.string.shortcut_jsplayer), DEFAULT_APP_LINK_JSPLAYER));
         binding.chipSmartTube.setOnClickListener(v ->
-                handleStubAction(v, getString(R.string.shortcut_smarttube)));
+                launchShortcut(v, getString(R.string.shortcut_smarttube), DEFAULT_APP_LINK_SMARTTUBE));
         binding.chipVlc.setOnClickListener(v ->
-                handleStubAction(v, getString(R.string.shortcut_vlc)));
+                launchShortcut(v, getString(R.string.shortcut_vlc), DEFAULT_APP_LINK_VLC));
         binding.chipYouTube.setOnClickListener(v ->
-                handleStubAction(v, getString(R.string.shortcut_youtube)));
+                launchShortcut(v, getString(R.string.shortcut_youtube), DEFAULT_APP_LINK_YOUTUBE));
+    }
+
+    private void launchShortcut(View view, String label, String appLink) {
+        performHaptic(view);
+        if (connectionState == ConnectionState.DISCONNECTED
+                || connectionState == ConnectionState.NEEDS_PAIRING) {
+            showFeedback(getString(R.string.feedback_app_link_not_connected, label));
+            return;
+        }
+        sessionManager.launchAppLink(appLink);
     }
 
     private void bindControlModeToggle() {
@@ -502,20 +627,19 @@ public class MainActivity extends AppCompatActivity implements
             boolean touchpadMode = checkedId == R.id.btnModeTouchpad;
             binding.dpadContainer.setVisibility(touchpadMode ? View.GONE : View.VISIBLE);
             binding.touchpadSurface.setVisibility(touchpadMode ? View.VISIBLE : View.GONE);
+            if (touchpadMode) {
+                releaseAnyHeldKeys();
+            }
         });
     }
 
     private void bindDpadAndTouchpad() {
-        binding.btnDpadUp.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_dpad_up), RemoteKeyCode.KEYCODE_DPAD_UP));
-        binding.btnDpadDown.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_dpad_down), RemoteKeyCode.KEYCODE_DPAD_DOWN));
-        binding.btnDpadLeft.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_dpad_left), RemoteKeyCode.KEYCODE_DPAD_LEFT));
-        binding.btnDpadRight.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_dpad_right), RemoteKeyCode.KEYCODE_DPAD_RIGHT));
-        binding.btnDpadOk.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.dpad_ok), RemoteKeyCode.KEYCODE_DPAD_CENTER));
+        registerHoldKey(binding.btnDpadUp, RemoteKeyCode.KEYCODE_DPAD_UP);
+        registerHoldKey(binding.btnDpadDown, RemoteKeyCode.KEYCODE_DPAD_DOWN);
+        registerHoldKey(binding.btnDpadLeft, RemoteKeyCode.KEYCODE_DPAD_LEFT);
+        registerHoldKey(binding.btnDpadRight, RemoteKeyCode.KEYCODE_DPAD_RIGHT);
+
+        binding.btnDpadOk.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_DPAD_CENTER));
 
         GestureDetector gestureDetector = new GestureDetector(
                 this,
@@ -527,11 +651,7 @@ public class MainActivity extends AppCompatActivity implements
 
                     @Override
                     public boolean onSingleTapUp(@NonNull MotionEvent e) {
-                        handleStubKey(
-                                binding.touchpadSurface,
-                                getString(R.string.dpad_ok),
-                                RemoteKeyCode.KEYCODE_DPAD_CENTER
-                        );
+                        sendShortKey(binding.touchpadSurface, RemoteKeyCode.KEYCODE_DPAD_CENTER);
                         return true;
                     }
 
@@ -550,36 +670,22 @@ public class MainActivity extends AppCompatActivity implements
                         if (Math.abs(diffX) > Math.abs(diffY)) {
                             if (Math.abs(diffX) > SWIPE_THRESHOLD_PX
                                     && Math.abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
-                                if (diffX > 0) {
-                                    handleStubKey(
-                                            binding.touchpadSurface,
-                                            getString(R.string.cd_dpad_right),
-                                            RemoteKeyCode.KEYCODE_DPAD_RIGHT
-                                    );
-                                } else {
-                                    handleStubKey(
-                                            binding.touchpadSurface,
-                                            getString(R.string.cd_dpad_left),
-                                            RemoteKeyCode.KEYCODE_DPAD_LEFT
-                                    );
-                                }
+                                sendShortKey(
+                                        binding.touchpadSurface,
+                                        diffX > 0
+                                                ? RemoteKeyCode.KEYCODE_DPAD_RIGHT
+                                                : RemoteKeyCode.KEYCODE_DPAD_LEFT
+                                );
                                 return true;
                             }
                         } else if (Math.abs(diffY) > SWIPE_THRESHOLD_PX
                                 && Math.abs(velocityY) > SWIPE_VELOCITY_THRESHOLD) {
-                            if (diffY > 0) {
-                                handleStubKey(
-                                        binding.touchpadSurface,
-                                        getString(R.string.cd_dpad_down),
-                                        RemoteKeyCode.KEYCODE_DPAD_DOWN
-                                );
-                            } else {
-                                handleStubKey(
-                                        binding.touchpadSurface,
-                                        getString(R.string.cd_dpad_up),
-                                        RemoteKeyCode.KEYCODE_DPAD_UP
-                                );
-                            }
+                            sendShortKey(
+                                    binding.touchpadSurface,
+                                    diffY > 0
+                                            ? RemoteKeyCode.KEYCODE_DPAD_DOWN
+                                            : RemoteKeyCode.KEYCODE_DPAD_UP
+                            );
                             return true;
                         }
                         return false;
@@ -591,80 +697,68 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void bindNavigationRow() {
-        binding.btnBack.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.nav_back), RemoteKeyCode.KEYCODE_BACK));
-        binding.btnHome.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.nav_home), RemoteKeyCode.KEYCODE_HOME));
-        binding.btnMenu.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.nav_menu), RemoteKeyCode.KEYCODE_MENU));
+        binding.btnBack.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_BACK));
+        binding.btnHome.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_HOME));
+        binding.btnMenu.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_MENU));
     }
 
     private void bindMediaRow() {
-        binding.btnRewind.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_rewind), RemoteKeyCode.KEYCODE_MEDIA_REWIND));
-        binding.btnPlayPause.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_play_pause), RemoteKeyCode.KEYCODE_MEDIA_PLAY_PAUSE));
-        binding.btnFastForward.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_fast_forward), RemoteKeyCode.KEYCODE_MEDIA_FAST_FORWARD));
-        binding.btnCaptions.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.media_cc), RemoteKeyCode.KEYCODE_CAPTIONS));
-        binding.btnAudioTrack.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_audio_track), RemoteKeyCode.KEYCODE_MEDIA_AUDIO_TRACK));
+        registerHoldKey(binding.btnRewind, RemoteKeyCode.KEYCODE_MEDIA_REWIND);
+        binding.btnPlayPause.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_MEDIA_PLAY_PAUSE));
+        registerHoldKey(binding.btnFastForward, RemoteKeyCode.KEYCODE_MEDIA_FAST_FORWARD);
+        binding.btnCaptions.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_CAPTIONS));
+        binding.btnAudioTrack.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_MEDIA_AUDIO_TRACK));
     }
 
     private void bindBottomActions() {
-        binding.btnVolDown.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_volume_down), RemoteKeyCode.KEYCODE_VOLUME_DOWN));
-        binding.btnMute.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_volume_mute), RemoteKeyCode.KEYCODE_VOLUME_MUTE));
-        binding.btnVolUp.setOnClickListener(v ->
-                handleStubKey(v, getString(R.string.cd_volume_up), RemoteKeyCode.KEYCODE_VOLUME_UP));
+        registerHoldKey(binding.btnVolDown, RemoteKeyCode.KEYCODE_VOLUME_DOWN);
+        binding.btnMute.setOnClickListener(v -> sendShortKey(v, RemoteKeyCode.KEYCODE_VOLUME_MUTE));
+        registerHoldKey(binding.btnVolUp, RemoteKeyCode.KEYCODE_VOLUME_UP);
 
         binding.btnKeyboard.setOnClickListener(v -> {
             performHaptic(v);
+            Fragment existing = getSupportFragmentManager().findFragmentByTag(UrlKeyboardBottomSheet.TAG);
+            if (existing instanceof UrlKeyboardBottomSheet) {
+                ((UrlKeyboardBottomSheet) existing).setSessionManager(sessionManager);
+                return;
+            }
             UrlKeyboardBottomSheet sheet = new UrlKeyboardBottomSheet();
-            sheet.setListener(this);
+            sheet.setSessionManager(sessionManager);
             sheet.show(getSupportFragmentManager(), UrlKeyboardBottomSheet.TAG);
         });
     }
 
-    private void handleStubKey(View view, String label, RemoteKeyCode keyCode) {
-        performHaptic(view);
-        // Verify Protobuf message assembly in MVP shell without active socket
-        ProtoContract.buildShortKey(keyCode);
-        showFeedback(getString(R.string.feedback_mvp_shell, label));
+    private void registerHoldKey(View view, RemoteKeyCode keyCode) {
+        holdTouchListeners.add(RemoteKeyTouchListener.attach(view, keyCode, sessionManager));
     }
 
-    private void handleStubAction(View view, String label) {
+    private void releaseAnyHeldKeys() {
+        for (RemoteKeyTouchListener listener : holdTouchListeners) {
+            listener.releaseHold();
+        }
+    }
+
+    private void sendShortKey(View view, RemoteKeyCode keyCode) {
         performHaptic(view);
-        showFeedback(getString(R.string.feedback_mvp_shell, label));
+        sessionManager.sendKeyShort(keyCode);
     }
 
     private void performHaptic(View view) {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
-    private void showFeedback(@StringRes int resId) {
-        showFeedback(getString(resId));
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
     }
 
     private void showFeedback(String message) {
+        if (binding == null) {
+            return;
+        }
         if (activeSnackbar != null) {
             activeSnackbar.dismiss();
         }
         activeSnackbar = Snackbar.make(binding.rootContainer, message, Snackbar.LENGTH_SHORT);
         activeSnackbar.show();
-    }
-
-    @Override
-    public void onTextSubmitted(String text) {
-        ProtoContract.buildImeBatchEdit(0, 0, 0, 0, text);
-        showFeedback(getString(R.string.feedback_text_sent, text));
-    }
-
-    @Override
-    public void onBackspaceRequested() {
-        ProtoContract.buildShortKey(RemoteKeyCode.KEYCODE_DEL);
-        showFeedback(getString(R.string.feedback_mvp_shell, getString(R.string.cd_backspace)));
     }
 }
